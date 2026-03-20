@@ -1,0 +1,11 @@
+pyproject.toml
+novel2script/__init__.py
+novel2script/chaptering.py
+novel2script/config.py
+novel2script/prompts.py
+novel2script/qwen_client.py
+novel2script/schemas.py
+novel2script.egg-info/PKG-INFO
+novel2script.egg-info/SOURCES.txt
+novel2script.egg-info/dependency_links.txt
+novel2script.egg-info/top_level.txt

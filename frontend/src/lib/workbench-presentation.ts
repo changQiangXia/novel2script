@@ -1,0 +1,228 @@
+import type {
+  AdaptationKey,
+  AdaptationPayload,
+  WorkbenchPayload,
+} from "@/lib/workspace-data";
+
+export type StageState = "ready" | "partial" | "missing";
+
+export type MethodStage = {
+  title: string;
+  detail: string;
+  state: StageState;
+  tone: "blue" | "red" | "ivory";
+  meta: string[];
+};
+
+export type VersionDigest = {
+  key: AdaptationKey;
+  label: string;
+  modeLabel: string;
+  ready: boolean;
+  strategyLabel: string;
+  strategyFocus: string;
+  signatureChoice: string;
+  sceneCount: number;
+  outputChars: number;
+  critiqueResponseCount: number;
+  productionNoteCount: number;
+  promptVersion: string;
+  decisionCounts: {
+    retain: number;
+    compress: number;
+    rewrite: number;
+  };
+};
+
+export type MatrixSummary = {
+  readyVersions: number;
+  totalVersions: number;
+  totalScenes: number;
+  critiqueActions: number;
+  addressedActions: number;
+};
+
+const versionLabels: Record<AdaptationKey, string> = {
+  theatre_v1: "舞台一版",
+  theatre_v2: "舞台二版",
+  screen_v1: "银幕一版",
+  screen_v2: "银幕二版",
+};
+
+function versionModeLabel(key: AdaptationKey) {
+  return key.startsWith("theatre") ? "戏剧" : "影视";
+}
+
+export function formatPromptVersionLabel(promptVersion: string) {
+  if (!promptVersion || promptVersion === "待运行") {
+    return "待运行";
+  }
+
+  return promptVersion
+    .replace("unit-analysis-v2", "分析二版")
+    .replace("unit-analysis-repair-v1", "修复")
+    .replace("unit-critique-v3", "批评三版")
+    .replace("unit-critique-v2", "批评二版")
+    .replace("unit-adaptation-v3", "改编三版")
+    .replace("unit-adaptation-v4", "改编四版")
+    .replace("chapter-analysis-v1", "分析一版")
+    .replace("chapter-critique-v1", "批评一版")
+    .replace("chapter-adaptation-v1", "改编一版")
+    .replace("chapter-adaptation-v2", "改编二版")
+    .replace("chapter-analysis-repair-v1", "修复")
+    .replace(/\+/g, " + ");
+}
+
+function outputChars(adaptation: AdaptationPayload | null) {
+  if (!adaptation?.full_text) {
+    return 0;
+  }
+  return adaptation.full_text.replace(/\s+/g, "").length;
+}
+
+function formatGenreLabel(genre: WorkbenchPayload["genre"]) {
+  switch (genre) {
+    case "novel":
+      return "小说";
+    case "prose":
+      return "散文";
+    case "poetry":
+      return "诗歌";
+    default:
+      return "待识别";
+  }
+}
+
+function formatSegmentationLabel(mode: string) {
+  switch (mode) {
+    case "chapter-headings":
+      return "章回切分";
+    case "section-headings":
+      return "分节切分";
+    case "paragraph-clusters":
+      return "段簇切分";
+    case "stanza-clusters":
+      return "诗节切分";
+    case "full-text":
+      return "整篇处理";
+    default:
+      return mode || "待切分";
+  }
+}
+
+export function buildMethodStages(payload: WorkbenchPayload | null): MethodStage[] {
+  if (!payload) {
+    return [
+      {
+        title: "文本入场",
+        detail: "等待加载",
+        state: "missing",
+        tone: "ivory",
+        meta: ["尚未选择文本"],
+      },
+    ];
+  }
+
+  const adaptationRuns = Object.values(payload.runs.adaptations).filter(Boolean).length;
+  const adaptationReady = Object.values(payload.adaptations).filter(Boolean).length;
+
+  return [
+    {
+      title: "文本入场",
+      detail: payload.source ? payload.source.title : "未加载",
+      state: payload.unitContent ? "ready" : "missing",
+      tone: "ivory",
+      meta: [
+        `${payload.unitLabel} ${payload.selectedUnitIndex}`,
+        formatGenreLabel(payload.genre),
+        formatSegmentationLabel(payload.segmentationMode),
+        payload.unitTitle || "标题待生成",
+      ],
+    },
+    {
+      title: "结构抽取",
+      detail: payload.analysis?.dramatic_question ?? "等待分析",
+      state: payload.analysis ? "ready" : "missing",
+      tone: "blue",
+      meta: payload.runs.analysis
+        ? [
+            formatPromptVersionLabel(payload.runs.analysis.prompt_version),
+            payload.runs.analysis.model_used,
+            `${payload.runs.analysis.usage.total_tokens ?? 0} 词元`,
+          ]
+        : ["尚无运行记录"],
+    },
+    {
+      title: "严苛批评",
+      detail: payload.critique?.overall_verdict ?? "等待批评",
+      state: payload.critique ? "ready" : payload.analysis ? "partial" : "missing",
+      tone: "red",
+      meta: payload.runs.critique
+        ? [
+            formatPromptVersionLabel(payload.runs.critique.prompt_version),
+            payload.runs.critique.model_used,
+            `${payload.runs.critique.usage.total_tokens ?? 0} 词元`,
+          ]
+        : ["尚无运行记录"],
+    },
+    {
+      title: "四版生成",
+      detail: `${adaptationReady}/4 已生成`,
+      state: adaptationReady === 4 ? "ready" : adaptationReady > 0 ? "partial" : "missing",
+      tone: "blue",
+      meta: [
+        `${adaptationRuns} 次生成记录`,
+        `${payload.critique?.revision_actions.length ?? 0} 条修订目标`,
+      ],
+    },
+  ];
+}
+
+export function buildVersionDigests(payload: WorkbenchPayload | null): VersionDigest[] {
+  const keys: AdaptationKey[] = ["theatre_v1", "theatre_v2", "screen_v1", "screen_v2"];
+
+  return keys.map((key) => {
+    const adaptation = payload?.adaptations[key] ?? null;
+    return {
+      key,
+      label: versionLabels[key],
+      modeLabel: versionModeLabel(key),
+      ready: Boolean(adaptation),
+      strategyLabel: adaptation?.strategy_label ?? "等待生成",
+      strategyFocus: adaptation?.strategy_focus ?? "当前版本尚未生成改编立场。",
+      signatureChoice: adaptation?.signature_choice ?? "尚无关键删改。",
+      sceneCount: adaptation?.scene_outline.length ?? 0,
+      outputChars: outputChars(adaptation),
+      critiqueResponseCount: adaptation?.critique_response.length ?? 0,
+      productionNoteCount: adaptation?.production_notes.length ?? 0,
+      promptVersion: formatPromptVersionLabel(
+        adaptation?.prompt_version ?? payload?.runs.adaptations[key]?.prompt_version ?? "待运行",
+      ),
+      decisionCounts: {
+        retain: adaptation?.decision_log.retain.length ?? 0,
+        compress: adaptation?.decision_log.compress.length ?? 0,
+        rewrite: adaptation?.decision_log.rewrite.length ?? 0,
+      },
+    };
+  });
+}
+
+export function summarizeMatrix(payload: WorkbenchPayload | null): MatrixSummary {
+  const digests = buildVersionDigests(payload);
+  const addressed = new Set<string>();
+
+  for (const key of ["theatre_v1", "theatre_v2", "screen_v1", "screen_v2"] as AdaptationKey[]) {
+    const adaptation = payload?.adaptations[key];
+    for (const item of adaptation?.critique_response ?? []) {
+      addressed.add(item);
+    }
+  }
+
+  return {
+    readyVersions: digests.filter((item) => item.ready).length,
+    totalVersions: digests.length,
+    totalScenes: digests.reduce((total, item) => total + item.sceneCount, 0),
+    critiqueActions: payload?.critique?.revision_actions.length ?? 0,
+    addressedActions: addressed.size,
+  };
+}
