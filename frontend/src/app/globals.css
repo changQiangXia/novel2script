@@ -814,6 +814,10 @@ h3 {
   margin: 14px 0 6px;
 }
 
+.performance-strip {
+  margin-top: 10px;
+}
+
 .summary-tile,
 .method-card,
 .version-summary-card {
@@ -1215,6 +1219,10 @@ h3 {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 14px;
+}
+
+.compact-run-meta {
+  margin-top: 12px;
 }
 
 .run-meta span,

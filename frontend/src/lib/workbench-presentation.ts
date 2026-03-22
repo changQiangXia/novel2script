@@ -1,6 +1,7 @@
 import type {
   AdaptationKey,
   AdaptationPayload,
+  RunInfo,
   WorkbenchPayload,
 } from "@/lib/workspace-data";
 
@@ -27,6 +28,10 @@ export type VersionDigest = {
   critiqueResponseCount: number;
   productionNoteCount: number;
   promptVersion: string;
+  durationMs: number | null;
+  requestMs: number | null;
+  repairRequestMs: number | null;
+  repairAttempted: boolean;
   decisionCounts: {
     retain: number;
     compress: number;
@@ -45,8 +50,8 @@ export type MatrixSummary = {
 const versionLabels: Record<AdaptationKey, string> = {
   theatre_v1: "舞台一版",
   theatre_v2: "舞台二版",
-  screen_v1: "银幕一版",
-  screen_v2: "银幕二版",
+  screen_v1: "影像一版",
+  screen_v2: "影像二版",
 };
 
 function versionModeLabel(key: AdaptationKey) {
@@ -73,6 +78,31 @@ export function formatPromptVersionLabel(promptVersion: string) {
     .replace(/\+/g, " + ");
 }
 
+export function formatDuration(durationMs: number | null | undefined) {
+  if (durationMs === null || durationMs === undefined || Number.isNaN(durationMs)) {
+    return "耗时待记录";
+  }
+  if (durationMs < 1000) {
+    return `${durationMs} 毫秒`;
+  }
+
+  const totalSeconds = durationMs / 1000;
+  if (totalSeconds < 60) {
+    return `${totalSeconds.toFixed(totalSeconds < 10 ? 1 : 0)} 秒`;
+  }
+
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds - minutes * 60;
+  return `${minutes} 分 ${seconds.toFixed(seconds < 10 ? 1 : 0)} 秒`;
+}
+
+export function formatSpeedup(speedupRatio: number | null | undefined) {
+  if (speedupRatio === null || speedupRatio === undefined || Number.isNaN(speedupRatio)) {
+    return "待实测";
+  }
+  return `${speedupRatio.toFixed(2)} 倍`;
+}
+
 function outputChars(adaptation: AdaptationPayload | null) {
   if (!adaptation?.full_text) {
     return 0;
@@ -96,11 +126,11 @@ function formatGenreLabel(genre: WorkbenchPayload["genre"]) {
 function formatSegmentationLabel(mode: string) {
   switch (mode) {
     case "chapter-headings":
-      return "章回切分";
+      return "章节切分";
     case "section-headings":
       return "分节切分";
     case "paragraph-clusters":
-      return "段簇切分";
+      return "段群切分";
     case "stanza-clusters":
       return "诗节切分";
     case "full-text":
@@ -108,6 +138,19 @@ function formatSegmentationLabel(mode: string) {
     default:
       return mode || "待切分";
   }
+}
+
+function stageRunMeta(run: RunInfo | null, emptyLabel = "尚无运行记录") {
+  if (!run) {
+    return [emptyLabel];
+  }
+
+  return [
+    formatPromptVersionLabel(run.prompt_version),
+    run.model_used,
+    formatDuration(run.duration_ms),
+    `${run.usage.total_tokens ?? 0} 词元`,
+  ];
 }
 
 export function buildMethodStages(payload: WorkbenchPayload | null): MethodStage[] {
@@ -144,36 +187,31 @@ export function buildMethodStages(payload: WorkbenchPayload | null): MethodStage
       detail: payload.analysis?.dramatic_question ?? "等待分析",
       state: payload.analysis ? "ready" : "missing",
       tone: "blue",
-      meta: payload.runs.analysis
-        ? [
-            formatPromptVersionLabel(payload.runs.analysis.prompt_version),
-            payload.runs.analysis.model_used,
-            `${payload.runs.analysis.usage.total_tokens ?? 0} 词元`,
-          ]
-        : ["尚无运行记录"],
+      meta: stageRunMeta(payload.runs.analysis),
     },
     {
       title: "严苛批评",
       detail: payload.critique?.overall_verdict ?? "等待批评",
       state: payload.critique ? "ready" : payload.analysis ? "partial" : "missing",
       tone: "red",
-      meta: payload.runs.critique
-        ? [
-            formatPromptVersionLabel(payload.runs.critique.prompt_version),
-            payload.runs.critique.model_used,
-            `${payload.runs.critique.usage.total_tokens ?? 0} 词元`,
-          ]
-        : ["尚无运行记录"],
+      meta: stageRunMeta(payload.runs.critique),
     },
     {
       title: "四版生成",
-      detail: `${adaptationReady}/4 已生成`,
+      detail: `${adaptationReady}/4 已完成`,
       state: adaptationReady === 4 ? "ready" : adaptationReady > 0 ? "partial" : "missing",
       tone: "blue",
-      meta: [
-        `${adaptationRuns} 次生成记录`,
-        `${payload.critique?.revision_actions.length ?? 0} 条修订目标`,
-      ],
+      meta: payload.adaptationBatch
+        ? [
+            `批量实测 ${formatDuration(payload.adaptationBatch.duration_ms)}`,
+            `串行估算 ${formatDuration(payload.adaptationBatch.serial_estimate_ms)}`,
+            `预计提速 ${formatSpeedup(payload.adaptationBatch.speedup_ratio)}`,
+            `并发 ${payload.adaptationBatch.max_workers}`,
+          ]
+        : [
+            `${adaptationRuns} 次生成记录`,
+            `${payload.critique?.revision_actions.length ?? 0} 条修订目标`,
+          ],
     },
   ];
 }
@@ -183,6 +221,8 @@ export function buildVersionDigests(payload: WorkbenchPayload | null): VersionDi
 
   return keys.map((key) => {
     const adaptation = payload?.adaptations[key] ?? null;
+    const run = payload?.runs.adaptations[key] ?? null;
+
     return {
       key,
       label: versionLabels[key],
@@ -190,14 +230,16 @@ export function buildVersionDigests(payload: WorkbenchPayload | null): VersionDi
       ready: Boolean(adaptation),
       strategyLabel: adaptation?.strategy_label ?? "等待生成",
       strategyFocus: adaptation?.strategy_focus ?? "当前版本尚未生成改编立场。",
-      signatureChoice: adaptation?.signature_choice ?? "尚无关键删改。",
+      signatureChoice: adaptation?.signature_choice ?? "尚无关键取舍。",
       sceneCount: adaptation?.scene_outline.length ?? 0,
       outputChars: outputChars(adaptation),
       critiqueResponseCount: adaptation?.critique_response.length ?? 0,
       productionNoteCount: adaptation?.production_notes.length ?? 0,
-      promptVersion: formatPromptVersionLabel(
-        adaptation?.prompt_version ?? payload?.runs.adaptations[key]?.prompt_version ?? "待运行",
-      ),
+      promptVersion: formatPromptVersionLabel(adaptation?.prompt_version ?? run?.prompt_version ?? "待运行"),
+      durationMs: run?.duration_ms ?? null,
+      requestMs: run?.request_ms ?? null,
+      repairRequestMs: run?.repair_request_ms ?? null,
+      repairAttempted: run?.repair_attempted ?? false,
       decisionCounts: {
         retain: adaptation?.decision_log.retain.length ?? 0,
         compress: adaptation?.decision_log.compress.length ?? 0,

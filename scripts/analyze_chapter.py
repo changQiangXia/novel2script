@@ -4,7 +4,6 @@ import argparse
 import json
 import re
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +23,7 @@ from novel2script.prompts import (
 )
 from novel2script.qwen_client import QwenClient, parse_json_payload
 from novel2script.schemas import ChapterAnalysis, RunRecord
+from novel2script.timing import Stopwatch, utc_run_id
 
 
 def parse_args() -> argparse.Namespace:
@@ -166,6 +166,9 @@ def validate_analysis_quality(analysis: ChapterAnalysis) -> None:
 
 def main() -> None:
     args = parse_args()
+    run_timer = Stopwatch.start()
+    request_ms: int | None = None
+    repair_request_ms: int | None = None
     chapters_file = Path(args.chapters_file)
     chapter_payload = load_chapter(chapters_file, args.chapter_index)
 
@@ -173,7 +176,7 @@ def main() -> None:
     truncated = len(raw_content) > settings.max_input_chars
     chapter_payload["content"] = raw_content[: settings.max_input_chars]
 
-    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    run_id = utc_run_id()
     base_name = (
         f"{chapter_payload['source_slug']}_chapter{chapter_payload['chapter_index']:03d}_{run_id}"
     )
@@ -195,7 +198,9 @@ def main() -> None:
     repair_output_path = raw_dir / f"{base_name}.repair.txt"
 
     try:
+        request_timer = Stopwatch.start()
         result = client.complete_json(system_prompt=system_prompt, user_prompt=user_prompt)
+        request_ms = request_timer.stop().duration_ms
         raw_output_path.write_text(result.content, encoding="utf-8-sig")
         usage_payload = result.usage
         repair_attempted = False
@@ -208,10 +213,12 @@ def main() -> None:
         except (ValidationError, json.JSONDecodeError, ValueError) as validation_error:
             repair_attempted = True
             repair_prompt = build_repair_user_prompt(result.content, str(validation_error))
+            repair_timer = Stopwatch.start()
             repaired = client.complete_json(
                 system_prompt=build_system_prompt(),
                 user_prompt=repair_prompt,
             )
+            repair_request_ms = repair_timer.stop().duration_ms
             repair_output_path.write_text(repaired.content, encoding="utf-8-sig")
             usage_payload = merge_usage(result.usage, repaired.usage)
             model_used = repaired.model_used
@@ -223,6 +230,7 @@ def main() -> None:
             analysis.model_dump_json(indent=2),
             encoding="utf-8-sig",
         )
+        run_timer.stop()
         run_record = RunRecord(
             input_path=str(chapters_file),
             output_path=str(structured_path),
@@ -239,9 +247,15 @@ def main() -> None:
             input_chars=len(chapter_payload["content"]),
             truncated=truncated,
             repair_attempted=repair_attempted,
+            started_at=run_timer.started_at_iso,
+            finished_at=run_timer.finished_at_iso,
+            duration_ms=run_timer.duration_ms,
+            request_ms=request_ms,
+            repair_request_ms=repair_request_ms,
             usage=usage_payload,
         )
     except (ValidationError, ValueError, json.JSONDecodeError, RuntimeError, Exception) as exc:
+        run_timer.stop()
         run_record = RunRecord(
             input_path=str(chapters_file),
             output_path=str(structured_path),
@@ -254,6 +268,11 @@ def main() -> None:
             input_chars=len(chapter_payload["content"]),
             truncated=truncated,
             repair_attempted=repair_output_path.exists(),
+            started_at=run_timer.started_at_iso,
+            finished_at=run_timer.finished_at_iso,
+            duration_ms=run_timer.duration_ms,
+            request_ms=request_ms,
+            repair_request_ms=repair_request_ms,
             usage={"input_tokens": None, "output_tokens": None, "total_tokens": None},
             error=str(exc),
         )

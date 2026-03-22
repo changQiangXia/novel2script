@@ -43,8 +43,41 @@ export type RunInfo = {
   input_chars: number;
   truncated: boolean;
   repair_attempted: boolean;
+  started_at: string;
+  finished_at: string;
+  duration_ms: number | null;
+  request_ms: number | null;
+  repair_request_ms: number | null;
   usage: RunUsage;
   output_path: string;
+};
+
+export type BatchTargetInfo = {
+  target: AdaptationKey;
+  mode: "theatre" | "screen";
+  prompt_version: string;
+  status: string;
+  duration_ms: number | null;
+  request_ms: number | null;
+  repair_request_ms: number | null;
+  output_path: string | null;
+  run_path: string | null;
+  error: string | null;
+};
+
+export type AdaptationBatchInfo = {
+  source_slug: string;
+  chapter_index: number;
+  targets: AdaptationKey[];
+  max_workers: number;
+  status: string;
+  started_at: string;
+  finished_at: string;
+  duration_ms: number;
+  serial_estimate_ms: number;
+  saved_ms: number;
+  speedup_ratio: number | null;
+  target_runs: BatchTargetInfo[];
 };
 
 export type AnalysisPayload = {
@@ -201,6 +234,7 @@ export type WorkbenchPayload = {
       screen_v2: RunInfo | null;
     };
   };
+  adaptationBatch: AdaptationBatchInfo | null;
 };
 
 export type AdaptationKey = "theatre_v1" | "theatre_v2" | "screen_v1" | "screen_v2";
@@ -214,8 +248,11 @@ const uploadsRoot = path.join(dataRoot, "uploads");
 const analysisRoot = path.join(dataRoot, "analysis");
 const critiqueRoot = path.join(dataRoot, "critique");
 const adaptationsRoot = path.join(dataRoot, "adaptations");
+const adaptationBatchRoot = path.join(adaptationsRoot, "batches");
 const condaExecutable = process.env.NOVEL2SCRIPT_CONDA ?? "conda";
 const condaEnvName = process.env.NOVEL2SCRIPT_CONDA_ENV ?? "novel2script-py";
+const parsedBatchWorkers = Number(process.env.NOVEL2SCRIPT_BATCH_WORKERS ?? "4");
+const batchWorkers = Number.isFinite(parsedBatchWorkers) && parsedBatchWorkers > 0 ? parsedBatchWorkers : 4;
 
 function stripBom(raw: string) {
   return raw.replace(/^\uFEFF/, "");
@@ -466,12 +503,79 @@ async function readLatestRun(dirPath: string, prefix: string): Promise<RunInfo |
     input_chars: Number(payload.input_chars ?? 0),
     truncated: Boolean(payload.truncated),
     repair_attempted: Boolean(payload.repair_attempted),
+    started_at: String(payload.started_at ?? ""),
+    finished_at: String(payload.finished_at ?? ""),
+    duration_ms:
+      payload.duration_ms === null || payload.duration_ms === undefined
+        ? null
+        : Number(payload.duration_ms),
+    request_ms:
+      payload.request_ms === null || payload.request_ms === undefined
+        ? null
+        : Number(payload.request_ms),
+    repair_request_ms:
+      payload.repair_request_ms === null || payload.repair_request_ms === undefined
+        ? null
+        : Number(payload.repair_request_ms),
     usage: (payload.usage ?? {
       input_tokens: null,
       output_tokens: null,
       total_tokens: null,
     }) as RunUsage,
     output_path: String(payload.output_path ?? ""),
+  };
+}
+
+async function readLatestBatchRun(sourceSlug: string, chapterIndex: number): Promise<AdaptationBatchInfo | null> {
+  const prefix = `${sourceSlug}_chapter${String(chapterIndex).padStart(3, "0")}_`;
+  const filePath = await findLatestFileByPrefix(adaptationBatchRoot, prefix);
+  if (!filePath) {
+    return null;
+  }
+  const payload = await readJson<Record<string, unknown>>(filePath);
+  const targetRuns = Array.isArray(payload.target_runs)
+    ? payload.target_runs.map((item) => {
+        const entry = item as Record<string, unknown>;
+        return {
+          target: String(entry.target ?? "") as AdaptationKey,
+          mode: String(entry.mode ?? "theatre") as "theatre" | "screen",
+          prompt_version: String(entry.prompt_version ?? ""),
+          status: String(entry.status ?? ""),
+          duration_ms:
+            entry.duration_ms === null || entry.duration_ms === undefined
+              ? null
+              : Number(entry.duration_ms),
+          request_ms:
+            entry.request_ms === null || entry.request_ms === undefined
+              ? null
+              : Number(entry.request_ms),
+          repair_request_ms:
+            entry.repair_request_ms === null || entry.repair_request_ms === undefined
+              ? null
+              : Number(entry.repair_request_ms),
+          output_path: entry.output_path ? String(entry.output_path) : null,
+          run_path: entry.run_path ? String(entry.run_path) : null,
+          error: entry.error ? String(entry.error) : null,
+        } satisfies BatchTargetInfo;
+      })
+    : [];
+
+  return {
+    source_slug: String(payload.source_slug ?? sourceSlug),
+    chapter_index: Number(payload.chapter_index ?? chapterIndex),
+    targets: ((payload.targets as string[] | undefined) ?? []) as AdaptationKey[],
+    max_workers: Number(payload.max_workers ?? 1),
+    status: String(payload.status ?? ""),
+    started_at: String(payload.started_at ?? ""),
+    finished_at: String(payload.finished_at ?? ""),
+    duration_ms: Number(payload.duration_ms ?? 0),
+    serial_estimate_ms: Number(payload.serial_estimate_ms ?? 0),
+    saved_ms: Number(payload.saved_ms ?? 0),
+    speedup_ratio:
+      payload.speedup_ratio === null || payload.speedup_ratio === undefined
+        ? null
+        : Number(payload.speedup_ratio),
+    target_runs: targetRuns,
   };
 }
 
@@ -546,6 +650,7 @@ export async function getWorkbenchPayload(
         screen_v2: await readLatestRun(path.join(adaptationsRoot, "runs"), `${prefix}screen_v2_`),
       },
     },
+    adaptationBatch: await readLatestBatchRun(sourceSlug, selectedIndex),
   };
 }
 
@@ -578,18 +683,15 @@ export async function runAdaptationFlow(
     await runAnalysisFlow(sourceSlug, chapterIndex);
   }
 
-  for (const target of targets) {
-    const [mode, version] = target.split("_") as ["theatre" | "screen", "v1" | "v2"];
-    await runPythonScript("scripts/generate_adaptation.py", [
-      chapterFile,
-      "--chapter-index",
-      String(chapterIndex),
-      "--mode",
-      mode,
-      "--prompt-version",
-      version,
-    ]);
-  }
+  await runPythonScript("scripts/generate_adaptations_batch.py", [
+    chapterFile,
+    "--chapter-index",
+    String(chapterIndex),
+    "--max-workers",
+    String(Math.min(batchWorkers, Math.max(1, targets.length))),
+    "--targets",
+    ...targets,
+  ]);
   return getWorkbenchPayload(sourceSlug, chapterIndex);
 }
 

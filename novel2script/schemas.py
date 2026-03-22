@@ -256,5 +256,38 @@ class RunRecord(BaseModel):
     input_chars: int
     truncated: bool
     repair_attempted: bool = False
+    started_at: str | None = None
+    finished_at: str | None = None
+    duration_ms: int | None = None
+    request_ms: int | None = None
+    repair_request_ms: int | None = None
     usage: dict[str, int | None]
     error: str | None = None
+
+
+class BatchTargetRun(BaseModel):
+    target: str
+    mode: Literal["theatre", "screen"]
+    prompt_version: str
+    status: Literal["success", "error"]
+    duration_ms: int | None = None
+    request_ms: int | None = None
+    repair_request_ms: int | None = None
+    output_path: str | None = None
+    run_path: str | None = None
+    error: str | None = None
+
+
+class AdaptationBatchRun(BaseModel):
+    source_slug: str
+    chapter_index: int
+    targets: list[str]
+    max_workers: int
+    status: Literal["success", "partial", "error"]
+    started_at: str
+    finished_at: str
+    duration_ms: int
+    serial_estimate_ms: int
+    saved_ms: int
+    speedup_ratio: float | None = None
+    target_runs: list[BatchTargetRun]

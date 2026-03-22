@@ -4,7 +4,6 @@ import argparse
 import json
 import re
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +23,7 @@ from novel2script.prompts import (  # noqa: E402
 )
 from novel2script.qwen_client import QwenClient, parse_json_payload  # noqa: E402
 from novel2script.schemas import AnalysisCritique, RunRecord  # noqa: E402
+from novel2script.timing import Stopwatch, utc_run_id  # noqa: E402
 
 
 def merge_usage(*usage_payloads: dict[str, int | None]) -> dict[str, int | None]:
@@ -103,10 +103,13 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    run_timer = Stopwatch.start()
+    request_ms: int | None = None
+    repair_request_ms: int | None = None
     analysis_path = Path(args.analysis_path)
     analysis_payload = json.loads(analysis_path.read_text(encoding="utf-8-sig"))
 
-    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    run_id = utc_run_id()
     base_name = analysis_path.stem + f"_{run_id}"
     output_dir = Path(args.output_dir)
     raw_dir = output_dir / "raw"
@@ -123,10 +126,12 @@ def main() -> None:
 
     client = QwenClient()
     try:
+        request_timer = Stopwatch.start()
         result = client.complete_json(
             system_prompt=build_critique_system_prompt(),
             user_prompt=build_critique_user_prompt(analysis_payload),
         )
+        request_ms = request_timer.stop().duration_ms
         raw_output_path.write_text(result.content, encoding="utf-8-sig")
         usage_payload = result.usage
         model_used = result.model_used
@@ -139,10 +144,12 @@ def main() -> None:
             validate_critique_quality(critique)
         except (ValidationError, json.JSONDecodeError, ValueError) as validation_error:
             repair_attempted = True
+            repair_timer = Stopwatch.start()
             repaired = client.complete_json(
                 system_prompt=build_critique_system_prompt(),
                 user_prompt=build_repair_user_prompt(result.content, str(validation_error)),
             )
+            repair_request_ms = repair_timer.stop().duration_ms
             repair_output_path.write_text(repaired.content, encoding="utf-8-sig")
             usage_payload = merge_usage(result.usage, repaired.usage)
             model_used = repaired.model_used
@@ -152,6 +159,7 @@ def main() -> None:
             validate_critique_quality(critique)
 
         structured_path.write_text(critique.model_dump_json(indent=2), encoding="utf-8-sig")
+        run_timer.stop()
         run_record = RunRecord(
             input_path=str(analysis_path),
             output_path=str(structured_path),
@@ -168,9 +176,15 @@ def main() -> None:
             input_chars=len(json.dumps(analysis_payload, ensure_ascii=False)),
             truncated=False,
             repair_attempted=repair_attempted,
+            started_at=run_timer.started_at_iso,
+            finished_at=run_timer.finished_at_iso,
+            duration_ms=run_timer.duration_ms,
+            request_ms=request_ms,
+            repair_request_ms=repair_request_ms,
             usage=usage_payload,
         )
     except (ValidationError, ValueError, json.JSONDecodeError, RuntimeError, Exception) as exc:
+        run_timer.stop()
         run_record = RunRecord(
             input_path=str(analysis_path),
             output_path=str(structured_path),
@@ -183,6 +197,11 @@ def main() -> None:
             input_chars=len(json.dumps(analysis_payload, ensure_ascii=False)),
             truncated=False,
             repair_attempted=repair_output_path.exists(),
+            started_at=run_timer.started_at_iso,
+            finished_at=run_timer.finished_at_iso,
+            duration_ms=run_timer.duration_ms,
+            request_ms=request_ms,
+            repair_request_ms=repair_request_ms,
             usage={"input_tokens": None, "output_tokens": None, "total_tokens": None},
             error=str(exc),
         )
