@@ -609,6 +609,21 @@ h3 {
   border-color: rgba(255, 251, 240, 0.14);
 }
 
+.path-card.theatre h3,
+.path-card.screen h3,
+.path-card.theatre p,
+.path-card.screen p,
+.path-card.theatre .panel-label,
+.path-card.screen .panel-label,
+.path-card.theatre .small-label,
+.path-card.screen .small-label,
+.path-card.theatre .plain-list,
+.path-card.screen .plain-list,
+.path-card.theatre .plain-list li,
+.path-card.screen .plain-list li {
+  color: #fffbf0;
+}
+
 .dual-columns {
   display: grid;
   gap: 20px;
@@ -1501,7 +1516,6 @@ h3 {
 .surface-blue .character-card p,
 .surface-blue .character-card span,
 .surface-blue .character-card small,
-.surface-blue .small-label,
 .surface-red .scroll-body pre,
 .surface-red .decision-grid span,
 .surface-red .outline-item strong,
@@ -1513,6 +1527,10 @@ h3 {
 .surface-red .character-card small,
 .surface-red .small-label {
   color: #a42423;
+}
+
+.surface-blue .translation-card .small-label {
+  color: #fffbf0;
 }
 
 .surface-blue .file-input,

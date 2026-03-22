@@ -88,12 +88,15 @@ export function formatDuration(durationMs: number | null | undefined) {
 
   const totalSeconds = durationMs / 1000;
   if (totalSeconds < 60) {
-    return `${totalSeconds.toFixed(totalSeconds < 10 ? 1 : 0)} 秒`;
+    const secondsLabel =
+      totalSeconds < 10 ? Number(totalSeconds.toFixed(1)).toString() : Math.round(totalSeconds).toString();
+    return `${secondsLabel} 秒`;
   }
 
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds - minutes * 60;
-  return `${minutes} 分 ${seconds.toFixed(seconds < 10 ? 1 : 0)} 秒`;
+  const totalWholeSeconds = Math.round(totalSeconds);
+  const minutes = Math.floor(totalWholeSeconds / 60);
+  const seconds = totalWholeSeconds % 60;
+  return `${minutes} 分 ${seconds} 秒`;
 }
 
 export function formatSpeedup(speedupRatio: number | null | undefined) {
